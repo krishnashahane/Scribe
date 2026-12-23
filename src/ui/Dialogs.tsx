@@ -411,6 +411,7 @@ export const SHORTCUTS: [string, string][] = [
   ['Tab / Shift+Tab', 'Indent / outdent list item'],
   [`${mod}Shift+L / E / R / J`, 'Align left / center / right / justify'],
   [`${mod}K`, 'Insert link'],
+  [`${mod}Click`, 'Open link'],
   [`${mod}Enter`, 'Page break'],
   ['Shift+Enter', 'Line break'],
   [`${mod}F`, 'Find'],

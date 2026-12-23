@@ -204,7 +204,10 @@ test('two users collaborate in real time; viewer cannot edit', async ({ browser 
   await signUp(pa, `owner${Date.now()}@example.com`)
   await pa.getByRole('button', { name: /Blank document/ }).click()
   await body(pa).click()
-  await pa.keyboard.type('Hello from A')
+  await pa.keyboard.type('Hello from A ')
+  await pa.keyboard.press('ControlOrMeta+k')
+  await pa.getByLabel('Address', { exact: true }).fill('#missing')
+  await pa.getByRole('button', { name: 'Apply' }).click()
   await pa.getByRole('button', { name: 'Share', exact: true }).click()
   await pa.getByLabel('Email').fill(emailB)
   await pa.getByLabel('Access level').selectOption('viewer')
@@ -215,6 +218,10 @@ test('two users collaborate in real time; viewer cannot edit', async ({ browser 
   await expect(body(pb)).toContainText('Hello from A', { timeout: 15000 })
   await expect(pb.getByText('View only')).toBeVisible()
   await expect(body(pb)).toHaveAttribute('contenteditable', 'false')
+  // a viewer's plain click follows links; a bookmark link never navigates away from the document
+  await body(pb).locator('a[href="#missing"]').click()
+  await expect(pb.getByText('Bookmark “missing” isn’t in this document.')).toBeVisible()
+  expect(pb.url()).toBe(pa.url())
   await body(pa).click()
   await pa.keyboard.press('ControlOrMeta+End')
   await pa.keyboard.type(' — live update')
@@ -484,4 +491,50 @@ test('links written as paths open the right screen, and missing files are real 4
   expect((await request.get('/assets/missing-file.js')).status()).toBe(404)
   expect((await request.get('/api/missing')).status()).toBe(404)
   expect((await request.get('/favicon.svg')).status()).toBe(200)
+})
+
+test('links inside a document open, and bookmark links jump without leaving the document', async ({ page, context }) => {
+  await context.route('https://example.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>Linked page</title>' }))
+  await page.goto('/')
+  await expect(body(page)).toBeVisible({ timeout: 20000 })
+  const url = page.url()
+  const insert = async (button: string, label: string, value: string, submit: string) => {
+    await page.getByRole('tab', { name: 'Insert' }).click()
+    await page.getByRole('button', { name: button, exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel(label, { exact: true }).fill(value)
+    await dialog.getByRole('button', { name: submit }).click()
+    await expect(dialog).toHaveCount(0)
+  }
+  await body(page).click()
+  await insert('Link', 'Address', 'example.com/page', 'Apply')
+  await page.keyboard.press('Enter')
+  await insert('Link', 'Address', '#target', 'Apply')
+  await page.keyboard.press('Enter')
+  await insert('Link', 'Address', '#nowhere', 'Apply')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Destination ')
+  await insert('Bookmark', 'Bookmark name', 'target', 'OK')
+
+  const web = body(page).locator('a[href="https://example.com/page"]')
+  // a plain click only places the cursor
+  await web.click()
+  await page.waitForTimeout(300)
+  expect(context.pages()).toHaveLength(1)
+  const popup = context.waitForEvent('page', { timeout: 5000 })
+  await web.click({ modifiers: ['ControlOrMeta'] })
+  await expect(await popup).toHaveURL('https://example.com/page')
+  await page.waitForTimeout(300)
+  expect(context.pages()).toHaveLength(2)
+  await page.bringToFront()
+
+  await body(page).locator('a[href="#target"]').click({ modifiers: ['ControlOrMeta'] })
+  await expect.poll(() => page.evaluate(() => {
+    const at = window.getSelection()?.anchorNode
+    return (at instanceof Element ? at : at?.parentElement)?.closest('p')?.textContent ?? ''
+  })).toContain('Destination')
+  await body(page).locator('a[href="#nowhere"]').click({ modifiers: ['ControlOrMeta'] })
+  await expect(page.getByText('Bookmark “nowhere” isn’t in this document.')).toBeVisible()
+  expect(page.url()).toBe(url)
+  expect(context.pages()).toHaveLength(2)
 })

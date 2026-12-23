@@ -37,7 +37,7 @@ import { CommandPalette, type Command } from './CommandPalette'
 import { SHAPE_KINDS as SHAPE_NAMES } from '../objects/shapes'
 import { api, type User } from '../api'
 import { openSession, userColor, type CollabSession, type SyncStatus } from '../collab/session'
-import { schemaExtensions, newId as newNodeId } from '../model/extensions'
+import { isSafeUrl, schemaExtensions, newId as newNodeId } from '../model/extensions'
 import { emptyMeta, migrateDocument, PAGE_SIZES, twipToPx, type DocMeta, type PMNode, type ScribeDocument } from '../model/types'
 import { Pagination, repaginate, type PageInfo } from '../layout/pagination'
 import { FindReplace, SectionSync, Suggesting, isSuggesting, setSuggesting } from '../editor/plugins'
@@ -270,6 +270,36 @@ function DocEditor({ docId, info, session, status, user, onUser, theme, onToggle
           ;(view.nodeDOM(at) as HTMLElement | null)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
           view.focus()
           return true
+        },
+        // links: ⌘/Ctrl+click opens them while editing, a plain click when viewing
+        handleDOMEvents: {
+          click: (view, event) => {
+            const href = (event.target as HTMLElement | null)?.closest?.('a[href]')?.getAttribute('href')
+            if (!href) return false
+            // the browser must never follow the link itself: a #bookmark would replace the app's own route
+            event.preventDefault()
+            if (!readOnly && !event.metaKey && !event.ctrlKey) return false
+            if (!isSafeUrl(href)) return true
+            if (!href.startsWith('#')) {
+              if (/^(mailto|tel):/i.test(href)) window.location.assign(href)
+              else window.open(href, '_blank', 'noopener,noreferrer')
+              return true
+            }
+            const name = href.slice(1)
+            let at = -1
+            view.state.doc.descendants((n, p) => {
+              if (at === -1 && n.type.name === 'bookmark' && n.attrs.name === name) at = p
+              return at === -1
+            })
+            if (at === -1) {
+              toast(`Bookmark “${name}” isn’t in this document.`, 'error')
+              return true
+            }
+            view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(at + 1))))
+            ;(view.nodeDOM(at) as HTMLElement | null)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            view.focus()
+            return true
+          },
         },
         handleDoubleClickOn: (_view, _pos, node, nodePos) => {
           if (readOnly) return false
