@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import http from 'node:http'
 import * as Y from 'yjs'
 import { createApp, type Db } from '../../server/app.js'
@@ -216,13 +216,45 @@ describe('documents and authorization', () => {
   })
 
   it('reports AI as unconfigured instead of faking output', async () => {
-    const prev = process.env.ANTHROPIC_API_KEY
-    delete process.env.ANTHROPIC_API_KEY
+    vi.stubEnv('SCRIBE_AI_BASE_URL', '')
+    vi.stubEnv('SCRIBE_AI_MODEL', '')
     const c = await user('ai@example.com')
     expect((await api('/api/ai/status', { cookie: c })).json.provider).toBe('none')
     expect((await api('/api/ai', { method: 'POST', cookie: c, body: { task: 'improve', text: 'hello' } })).status).toBe(503)
     expect((await api('/api/ai', { method: 'POST', cookie: c, body: { task: 'rm -rf', text: 'hello' } })).status).toBe(400)
-    if (prev) process.env.ANTHROPIC_API_KEY = prev
+    vi.unstubAllEnvs()
+  })
+
+  it('sends AI requests to the configured service and maps its errors', async () => {
+    let status = 200
+    let seen: any
+    const ai = http.createServer((req, res) => {
+      let raw = ''
+      req.on('data', (d) => (raw += d))
+      req.on('end', () => {
+        seen = { url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) }
+        res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: ' Better text ' }, finish_reason: 'stop' }] }))
+      })
+    })
+    await new Promise<void>((r) => ai.listen(0, '127.0.0.1', () => r()))
+    vi.stubEnv('SCRIBE_AI_BASE_URL', `http://127.0.0.1:${(ai.address() as any).port}/v1/`)
+    vi.stubEnv('SCRIBE_AI_MODEL', 'test-model')
+    vi.stubEnv('SCRIBE_AI_API_KEY', 'test-key')
+    try {
+      const c = await user('ai-custom@example.com')
+      const ask = () => api('/api/ai', { method: 'POST', cookie: c, body: { task: 'improve', text: 'hello' } })
+      const st = await api('/api/ai/status', { cookie: c })
+      expect(st.json).toEqual({ provider: 'custom', model: 'test-model', reason: null })
+      expect((await ask()).json).toEqual({ text: 'Better text', model: 'test-model', truncated: false })
+      expect(seen).toMatchObject({ url: '/v1/chat/completions', auth: 'Bearer test-key', body: { model: 'test-model' } })
+      for (const [from, to] of [[401, 502], [429, 429], [500, 502]]) {
+        status = from
+        expect((await ask()).status).toBe(to)
+      }
+    } finally {
+      vi.unstubAllEnvs()
+      ai.close()
+    }
   })
 })
 
